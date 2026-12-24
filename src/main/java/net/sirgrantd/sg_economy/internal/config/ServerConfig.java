@@ -1,19 +1,21 @@
 package net.sirgrantd.sg_economy.internal.config;
 
+import net.minecraft.server.MinecraftServer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import net.sirgrantd.sg_economy.SGEconomyMod;
 import net.sirgrantd.sg_economy.internal.network.payloads.SyncServerConfigS2C;
 
 @EventBusSubscriber(modid = SGEconomyMod.MOD_ID)
 public class ServerConfig {
 
-    public static boolean isDecimalCurrency;
-    public static boolean isEnablePayCommand;
+    public static volatile boolean isDecimalCurrency;
+    public static volatile boolean isEnablePayCommand;
 
     public static class Config {
         public static final ModConfigSpec.Builder CONFIG_BUILDER = new ModConfigSpec.Builder();
@@ -47,18 +49,49 @@ public class ServerConfig {
     }
 
     public static void bakeConfig() {
-        isDecimalCurrency = Config.IS_DECIMAL_CURRENCY.get();
-        isEnablePayCommand = Config.IS_ENABLE_PAY_COMMAND.get();
+        bakeConfigInternal();
+    }
 
-        PacketDistributor.sendToAllPlayers(
-                new SyncServerConfigS2C(isDecimalCurrency, isEnablePayCommand));
+    private static boolean bakeConfigInternal() {
+        if (!Config.SPEC.isLoaded()) {
+            return false;
+        }
+
+        boolean nextDecimalCurrency = Config.IS_DECIMAL_CURRENCY.get();
+        boolean nextEnablePayCommand = Config.IS_ENABLE_PAY_COMMAND.get();
+
+        boolean syncedChanged = isDecimalCurrency != nextDecimalCurrency
+                || isEnablePayCommand != nextEnablePayCommand;
+
+        isDecimalCurrency = nextDecimalCurrency;
+        isEnablePayCommand = nextEnablePayCommand;
+
+        return syncedChanged;
+    }
+
+    private static void syncConfigToPlayers() {
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server == null || !server.isRunning()) {
+            return;
+        }
+
+        server.execute(() -> {
+            if (!server.isRunning()
+                    || server.getPlayerList() == null
+                    || server.getPlayerList().getPlayers().isEmpty()) {
+                return;
+            }
+
+            PacketDistributor.sendToAllPlayers(
+                    new SyncServerConfigS2C(isDecimalCurrency, isEnablePayCommand));
+        });
     }
 
     @SubscribeEvent
     public static void onLoad(final ModConfigEvent.Loading event) {
         if (event.getConfig().getType() == ModConfig.Type.SERVER
                 && event.getConfig().getSpec() == Config.SPEC) {
-            bakeConfig();
+            bakeConfigInternal();
         }
     }
 
@@ -66,8 +99,9 @@ public class ServerConfig {
     public static void onReload(final ModConfigEvent.Reloading event) {
         if (event.getConfig().getType() == ModConfig.Type.SERVER
                 && event.getConfig().getSpec() == Config.SPEC) {
-
-            bakeConfig();
+            if (bakeConfigInternal()) {
+                syncConfigToPlayers();
+            }
         }
     }
 }
